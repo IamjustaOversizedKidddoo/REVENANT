@@ -280,11 +280,40 @@ class ComplianceMapper:
 
         return unique_matches
 
-    def evaluate_compliance(self, findings: List[Finding]) -> Dict[str, Any]:
+    # Which agents/tools put a given framework's controls actually in scope. A framework
+    # with none of its triggering agents active never had its controls tested — reporting
+    # "100% passing" in that case is a false positive the client would act on. Directive:
+    # "Never show a framework as passing when you didn't test its controls."
+    FRAMEWORK_SCOPE_AGENTS: Dict[str, Set[str]] = {
+        "NIST_AI_RMF": {"ai", "ai-redteam", "llm-planner", "planner"},
+        "OWASP_LLM": {"ai", "ai-redteam", "llm-planner", "planner"},
+        "CIS_V8": {"recon", "crawl", "dast", "web", "api", "code", "cloud", "identity", "kubernetes", "triage", "purple"},
+        "OWASP_MASVS": {"mobile"},
+    }
+
+    def frameworks_in_scope(self, active_agents: Optional[List[str]]) -> Set[str]:
+        """Return the framework keys whose controls this engagement actually exercised."""
+        if not active_agents:
+            # Unknown engagement composition — be conservative, assess nothing by default.
+            return set()
+        agents = {a.lower().strip() for a in active_agents}
+        return {
+            fw for fw, trigger_agents in self.FRAMEWORK_SCOPE_AGENTS.items()
+            if agents & trigger_agents
+        }
+
+    def evaluate_compliance(
+        self,
+        findings: List[Finding],
+        active_agents: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         """
-        Evaluate a complete list of findings against all 4 frameworks.
-        Calculates affected controls, total violations, and compliance posture.
+        Evaluate findings against only the frameworks actually in scope for this
+        engagement (derived from which agents ran). Out-of-scope frameworks are
+        reported as NOT_ASSESSED rather than a misleading 100%-passing score.
         """
+        in_scope = self.frameworks_in_scope(active_agents)
+
         framework_summary: Dict[str, Dict[str, Any]] = {
             "NIST_AI_RMF": {"total_controls": len(NIST_AI_RMF_CONTROLS), "failed_controls": {}, "findings_count": 0},
             "OWASP_LLM": {"total_controls": len(OWASP_LLM_CONTROLS), "failed_controls": {}, "findings_count": 0},
@@ -307,8 +336,16 @@ class ComplianceMapper:
                     }
                 fw_data["failed_controls"][ctrl.control_id]["findings"].append(f.title)
 
-        # Compute posture scores (% of controls without violations)
+        # Compute posture scores (% of controls without violations) — only for in-scope
+        # frameworks. Out-of-scope frameworks get an honest "not assessed" marker instead.
         for fw_name, data in framework_summary.items():
+            if active_agents is not None and fw_name not in in_scope:
+                data["passed_controls_count"] = 0
+                data["failed_controls_count"] = len(data["failed_controls"])
+                data["posture_percentage"] = None
+                data["status"] = "NOT_ASSESSED — no agent in this engagement exercised these controls"
+                continue
+
             total = data["total_controls"]
             failed = len(data["failed_controls"])
             passed = max(0, total - failed)
@@ -316,12 +353,13 @@ class ComplianceMapper:
             data["passed_controls_count"] = passed
             data["failed_controls_count"] = failed
             data["posture_percentage"] = posture_pct
+            data["status"] = "ASSESSED"
 
         return framework_summary
 
-    def generate_markdown_summary(self, findings: List[Finding]) -> str:
+    def generate_markdown_summary(self, findings: List[Finding], active_agents: Optional[List[str]] = None) -> str:
         """Render an executive compliance posture scorecard."""
-        eval_data = self.evaluate_compliance(findings)
+        eval_data = self.evaluate_compliance(findings, active_agents=active_agents)
         lines = [
             "### Enterprise Regulatory & Compliance Posture",
             "",
@@ -338,9 +376,15 @@ class ComplianceMapper:
 
         for fw_key, title in fw_titles.items():
             data = eval_data[fw_key]
-            badge = "🟢" if data["posture_percentage"] >= 80 else ("🟡" if data["posture_percentage"] >= 50 else "🔴")
+            if data.get("status") == "NOT_ASSESSED — no agent in this engagement exercised these controls":
+                lines.append(
+                    f"| **{title}** | {data['total_controls']} | — | — | ⚪ `Not assessed (out of scope)` |"
+                )
+                continue
+            pct = data["posture_percentage"] or 0.0
+            badge = "🟢" if pct >= 80 else ("🟡" if pct >= 50 else "🔴")
             lines.append(
-                f"| **{title}** | {data['total_controls']} | {data['passed_controls_count']} | {data['failed_controls_count']} | {badge} `{data['posture_percentage']}%` |"
+                f"| **{title}** | {data['total_controls']} | {data['passed_controls_count']} | {data['failed_controls_count']} | {badge} `{pct}%` |"
             )
 
         lines.extend([

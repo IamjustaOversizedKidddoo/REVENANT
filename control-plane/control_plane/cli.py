@@ -157,7 +157,11 @@ def run_mission(
         target=target,
         assets=blackboard.get_assets(),
         findings=blackboard.get_findings(),
-        metadata={"iterations": summary.get("iterations_run"), "profile": profile.name},
+        metadata={
+            "iterations": summary.get("iterations_run"),
+            "profile": profile.name,
+            "active_agents": list(profile.active_agents),
+        },
     )
 
     # Markdown report
@@ -276,7 +280,7 @@ def auto_scope(target: str) -> ScopeManifest:
 # The native fuzzers (DAST, AI probe) need no binary, so those domains are always ready.
 TOOL_MATRIX = {
     "recon": ["subfinder", "nmap", "ffuf", "httpx"],
-    "web / dast": ["nuclei", "katana", "semgrep"],
+    "web / dast": ["nuclei", "katana", "sqlmap", "nikto"],
     "code / sast": ["semgrep", "gitleaks", "trufflehog"],
     "cloud": ["trivy", "prowler", "checkov"],
     "kubernetes": ["kubescape", "kube-bench"],

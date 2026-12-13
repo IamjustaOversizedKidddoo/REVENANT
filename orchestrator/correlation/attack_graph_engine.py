@@ -20,7 +20,19 @@ from control_plane.schemas.models import Finding, HostAsset, Severity
 
 
 class AttackGraphEngine:
-    """Correlates disparate findings and assets across security domains into an attack graph."""
+    """
+    Correlates disparate findings and assets across security domains into an attack graph.
+
+    IMPORTANT: every "Chain X -> Objective" edge synthesized below is an INFERRED
+    possibility, not a demonstrated exploit. No agent in this codebase currently
+    validates a stolen credential against a live service or otherwise proves an
+    objective was reached — so every such edge is created with confirmed=False
+    (see GraphEdge/GraphNode) and every objective label is phrased conditionally
+    ("IF ... THEN ..."). An edge may only be marked confirmed=True by code that
+    captured real proof (e.g. a successful authenticated request using the
+    discovered credential). Executives read this graph as fact; keeping
+    confirmed=False here is what keeps "Potential" separate from "Confirmed".
+    """
 
     def build_graph(
         self,
@@ -124,16 +136,19 @@ class AttackGraphEngine:
             if not f_node_id:
                 continue
 
-            # Chain A: Leaked Credentials / Secrets (CWE-798) -> Cloud Infrastructure
+            # Chain A: Leaked Credentials / Secrets (CWE-798) -> Cloud Infrastructure.
+            # HYPOTHETICAL: reaching this node only means a credential-shaped file/secret
+            # was found, NOT that it was validated against AWS. See class docstring.
             if finding.cwe == "CWE-798" or "credential" in finding.title.lower() or "secret" in finding.title.lower():
                 cloud_dest = "obj_cloud_iam"
                 if cloud_dest not in graph.nodes:
                     graph.add_node(
                         GraphNode(
                             id=cloud_dest,
-                            label="AWS / Cloud Control Plane Access",
+                            label="IF credential is valid THEN Cloud Control Plane Access is possible",
                             node_type=NodeType.OBJECTIVE,
                             severity=Severity.CRITICAL,
+                            metadata={"status": "HYPOTHETICAL — not authenticated against live service"},
                         )
                     )
                 graph.add_edge(
@@ -141,7 +156,8 @@ class AttackGraphEngine:
                         source=f_node_id,
                         target=cloud_dest,
                         relationship=EdgeRelationship.AUTHENTICATES_TO,
-                        label="Privileged Auth",
+                        label="IF valid THEN privileged auth (unvalidated)",
+                        confirmed=False,
                     )
                 )
 

@@ -83,12 +83,27 @@ CWE_TO_ATTACK: Dict[str, List[str]] = {
     "CWE-732": ["T1530"],           # Public S3 bucket
     "CWE-250": ["T1611"],           # Root container execution / Privileged K8s
     "CWE-1188": ["T1595.002"],      # Mutable container tag
-    "CWE-77":  ["AML.T0051", "T1059"], # Prompt Injection / Command Injection
-    "CWE-200": ["AML.T0057", "T1552"], # System Prompt Leak / Sensitive Information
+    "CWE-77":  ["T1059"],            # Command Injection (AML.T0051 added only for AI targets, see below)
+    "CWE-200": ["T1552"],            # Sensitive Information Disclosure (AML.T0057 added only for AI targets)
     "CWE-926": ["T1190", "T1624"],  # Insecure Exported Android Component
     "CWE-319": ["T1040"],           # Cleartext Network Traffic
     "CWE-338": ["T1552"],           # Insecure Random Number Generator
     "CWE-215": ["T1059"],           # Debuggable Build Configuration
+}
+
+
+#  Tools/adapters that actually test an AI/LLM system as such. ATLAS (AML.*) techniques
+#  are a different threat model (model-level attacks) than standard web/infra findings and
+#  must never be emitted unless the target was actually assessed as an AI system — tagging
+#  an ordinary file-exposure or injection finding with an ATLAS ID fabricates an AI attack
+#  surface that was never tested.
+AI_TARGET_TOOLS: Set[str] = {"garak", "promptfoo", "native-ai-probe", "ai-redteam"}
+
+# CWE -> extra ATLAS technique(s) to add, but ONLY when the finding actually came from an
+# AI-target assessment (see AI_TARGET_TOOLS / owasp_category check in map_finding).
+CWE_TO_ATLAS_IF_AI_TARGET: Dict[str, List[str]] = {
+    "CWE-77": ["AML.T0051"],   # Prompt Injection (only meaningful against an LLM input)
+    "CWE-200": ["AML.T0057"],  # LLM System Prompt Extraction (only meaningful against an LLM)
 }
 
 
@@ -107,6 +122,16 @@ class MitreMapper:
         # 2. Derive from CWE rulebook
         if finding.cwe and finding.cwe in CWE_TO_ATTACK:
             for tid in CWE_TO_ATTACK[finding.cwe]:
+                tech_ids.add(tid)
+
+        # 2b. ATLAS (AML.*) techniques only when the finding is actually from an AI-target
+        # assessment — never inferred from CWE alone on a plain web/infra finding.
+        is_ai_target = (
+            finding.tool in AI_TARGET_TOOLS
+            or "LLM" in (finding.owasp_category or "").upper()
+        )
+        if is_ai_target and finding.cwe and finding.cwe in CWE_TO_ATLAS_IF_AI_TARGET:
+            for tid in CWE_TO_ATLAS_IF_AI_TARGET[finding.cwe]:
                 tech_ids.add(tid)
 
         # 3. Tool-based heuristics

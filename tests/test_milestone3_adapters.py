@@ -5,7 +5,7 @@ Subfinder, Nmap, Ffuf, Schemathesis, and ApiAgent.
 
 import json
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from adapters.api.schemathesis_adapter import SchemathesisAdapter
 from adapters.network.nmap_adapter import NmapAdapter
@@ -149,7 +149,11 @@ class TestFfufAdapter:
             ]
         })
 
-        findings, assets = adapter.parse_output(raw_json, "", "http://localhost:3000")
+        # Force the content-verification fetch to fail deterministically — this is a unit
+        # test and must not depend on whatever happens to be listening on localhost:3000
+        # in the environment it runs in.
+        with patch.object(FfufAdapter, "_fetch_and_hash", return_value=("", "", 0, False)):
+            findings, assets = adapter.parse_output(raw_json, "", "http://localhost:3000")
 
         assert len(assets) == 1
         assert len(assets[0].endpoints) == 3
@@ -159,9 +163,56 @@ class TestFfufAdapter:
         titles = [f.title for f in findings]
         assert any("/admin" in t for t in titles)
         assert any("/.env" in t for t in titles)
-        # .env has Severity.MEDIUM
+
+        # /admin is a plain "interesting path" — reachability itself is the (LOW) finding;
+        # no body is fetched for it.
+        admin_finding = next(f for f in findings if "/admin" in f.title)
+        assert admin_finding.severity == Severity.LOW
+        assert admin_finding.verified is False
+
+        # /.env is a content-verifiable file. The verification GET fails (mocked above), so
+        # per the conservative-by-default rule, severity is capped at LOW and explicitly
+        # labeled "content unverified" rather than guessed as MEDIUM/CRITICAL from the
+        # filename alone.
         env_finding = next(f for f in findings if "/.env" in f.title)
-        assert env_finding.severity == Severity.MEDIUM
+        assert env_finding.severity == Severity.LOW
+        assert "unverified" in env_finding.title.lower()
+        assert env_finding.verified is False
+
+    def test_sensitive_file_severity_from_verified_content(self):
+        """Severity must come from fetched content, not the filename (senior-review directive)."""
+        adapter = FfufAdapter()
+        raw_json = json.dumps({
+            "results": [
+                {
+                    "input": {"FUZZ": "azure_credentials.csv"},
+                    "status": 200,
+                    "length": 300,
+                    "url": "http://localhost:3000/azure_credentials.csv",
+                }
+            ]
+        })
+
+        # Case 1: fetch succeeds but the body is just a soft-404 HTML error page -> INFO, not CRITICAL.
+        with patch.object(
+            FfufAdapter, "_fetch_and_hash",
+            return_value=("<html><body>404 Not Found</body></html>", "deadbeef", 40, True),
+        ):
+            findings, _ = adapter.parse_output(raw_json, "", "http://localhost:3000")
+        assert findings[0].severity == Severity.INFO
+
+        # Case 2: fetch succeeds and the body actually contains a real-looking Azure
+        # connection string -> CRITICAL, with evidence carrying the hash + redacted snippet.
+        real_secret_body = "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=SuperSecretKeyValue123=="
+        with patch.object(
+            FfufAdapter, "_fetch_and_hash",
+            return_value=(real_secret_body, "abc123hash", len(real_secret_body), True),
+        ):
+            findings, _ = adapter.parse_output(raw_json, "", "http://localhost:3000")
+        assert findings[0].severity == Severity.CRITICAL
+        assert findings[0].verified_valid is True
+        assert "abc123hash" in findings[0].evidence
+        assert "SuperSecretKeyValue123" not in findings[0].evidence  # must be redacted
 
 
 class TestSchemathesisAdapter:

@@ -189,7 +189,9 @@ class ReportGenerator:
             f"",
             f"## Regulatory & Framework Compliance Posture",
             f"",
-            self.compliance_mapper.generate_markdown_summary(self.findings),
+            self.compliance_mapper.generate_markdown_summary(
+                self.findings, active_agents=self.metadata.get("active_agents")
+            ),
             f"",
         ])
 
@@ -531,5 +533,10 @@ class ReportGenerator:
         return self.dradis_exporter.export(self.campaign_id, self.target, self.assets, self.findings)
 
     def generate_compliance_report(self) -> Dict[str, Any]:
-        """Generate compliance evaluation across NIST AI RMF, OWASP LLM, CIS v8, and OWASP MASVS."""
-        return self.compliance_mapper.evaluate_compliance(self.findings)
+        """
+        Generate compliance evaluation, scoped to only the frameworks this engagement
+        actually exercised (derived from metadata['active_agents']). A framework with no
+        relevant agent in this run is reported NOT_ASSESSED, never a misleading 100%.
+        """
+        active_agents = self.metadata.get("active_agents")
+        return self.compliance_mapper.evaluate_compliance(self.findings, active_agents=active_agents)

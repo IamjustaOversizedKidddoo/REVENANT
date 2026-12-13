@@ -49,6 +49,10 @@ class GraphEdge(BaseModel):
     relationship: EdgeRelationship
     label: Optional[str] = None
     weight: float = 1.0
+    # False unless the step was actually demonstrated (e.g. a credential was validated
+    # against the live service and proof captured). Unvalidated inferred chains must stay
+    # False and render distinctly — an objective reached only on paper is not "Confirmed".
+    confirmed: bool = False
 
 
 class AttackGraph(BaseModel):
@@ -212,8 +216,26 @@ class AttackGraph(BaseModel):
             s_var = node_name_map.get(edge.source)
             t_var = node_name_map.get(edge.target)
             if s_var and t_var:
-                rel_label = f"|{edge.relationship.value}|" if edge.relationship else ""
-                lines.append(f"    {s_var} -->{rel_label} {t_var}")
+                rel_label = edge.relationship.value if edge.relationship else ""
+                if not edge.confirmed:
+                    rel_label = f"HYPOTHETICAL: {rel_label}" if rel_label else "HYPOTHETICAL"
+                label_part = f"|{rel_label}|" if rel_label else ""
+                # Dashed arrow (-.->) for unconfirmed/inferred steps, solid (-->) for demonstrated ones.
+                arrow = "-->" if edge.confirmed else "-.->"
+                lines.append(f"    {s_var} {arrow}{label_part} {t_var}")
 
         lines.append("```")
         return "\n".join(lines)
+
+    def confirmed_findings_summary(self) -> Dict[str, List[str]]:
+        """Split objective/edge labels into Confirmed (demonstrated) vs Potential (inferred)."""
+        confirmed: List[str] = []
+        potential: List[str] = []
+        for edge in self.edges:
+            tgt = self.nodes.get(edge.target)
+            label = tgt.label if tgt else edge.target
+            if edge.confirmed:
+                confirmed.append(label)
+            else:
+                potential.append(label)
+        return {"confirmed": confirmed, "potential": potential}
