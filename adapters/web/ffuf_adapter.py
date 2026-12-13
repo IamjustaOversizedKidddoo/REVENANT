@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from typing import Any, Dict, List, Tuple
 
 import requests
 
 from adapters.base import BaseAdapter
+from adapters.web.secret_patterns import has_credential, has_pii, is_soft_404, redact as _redact
 from control_plane.schemas.models import EndpointInfo, Finding, HostAsset, Severity
 
 SENSITIVE_PATHS = [
@@ -28,37 +28,7 @@ CONTENT_VERIFIABLE_EXTENSIONS = (
     ".bak", ".config", ".conf", ".json", ".yml", ".yaml", ".txt", ".log",
 )
 
-# Patterns for real credential/secret material. Matching here is what justifies CRITICAL —
-# an HTTP 200 on one of the extensions above only proves reachability (see directive #1).
-CREDENTIAL_CONTENT_PATTERNS = [
-    re.compile(r"-----BEGIN (RSA |EC |OPENSSH |)PRIVATE KEY-----"),
-    re.compile(r"AKIA[0-9A-Z]{16}"),                              # AWS access key ID
-    re.compile(r"(?i)aws_secret_access_key\s*[=:]\s*\S+"),
-    re.compile(r"(?i)client_secret\s*[=:]\s*\S+"),
-    re.compile(r"(?i)(password|passwd|pwd)\s*[=:,]\s*\S+"),
-    re.compile(r"(?i)api[_-]?key\s*[=:]\s*['\"]?[A-Za-z0-9_\-]{12,}"),
-    re.compile(r"(?i)DefaultEndpointsProtocol=.*AccountKey=\S+"),  # Azure storage conn string
-]
-
-PII_CONTENT_PATTERNS = [
-    re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),                         # SSN-shaped
-    re.compile(r"\b(?:\d[ -]*?){13,16}\b"),                       # card-number-shaped
-    re.compile(r"(?i)\b(email|e-mail)\b\s*[,:]"),
-]
-
-SOFT_404_MARKERS = ["<html", "page not found", "404 not found", "<!doctype html"]
-
 MAX_FETCH_BYTES = 8192  # small bounded read — this is verification, not exfiltration
-
-
-def _redact(text: str) -> str:
-    """Mask likely secret values inside a snippet before it's ever written to a report."""
-    masked = text
-    for pat in CREDENTIAL_CONTENT_PATTERNS:
-        masked = pat.sub(lambda m: m.group(0)[:6] + "…[REDACTED]", masked)
-    for pat in PII_CONTENT_PATTERNS:
-        masked = pat.sub("[REDACTED]", masked)
-    return masked
 
 
 class FfufAdapter(BaseAdapter):
@@ -203,9 +173,7 @@ class FfufAdapter(BaseAdapter):
                 verified=False,
             )
 
-        lower_snippet = snippet.lower()
-        is_soft_404 = any(m in lower_snippet for m in SOFT_404_MARKERS)
-        if is_soft_404 or not snippet.strip():
+        if is_soft_404(snippet) or not snippet.strip():
             return Finding(
                 title=f"Empty / soft-404 response: /{fuzz_word}",
                 description=f"'{url}' returned HTTP {status} but the body is empty or an HTML error page rendered as text/plain — not an actual data exposure.",
@@ -219,14 +187,14 @@ class FfufAdapter(BaseAdapter):
                 verified_valid=False,
             )
 
-        has_credential = any(p.search(snippet) for p in CREDENTIAL_CONTENT_PATTERNS)
-        has_pii = any(p.search(snippet) for p in PII_CONTENT_PATTERNS)
+        found_credential = has_credential(snippet)
+        found_pii = has_pii(snippet)
 
-        if has_credential:
+        if found_credential:
             severity = Severity.CRITICAL
             title = f"Credential Material Exposed: /{fuzz_word}"
             desc = f"Fetched content of '{url}' contains live-looking credential material (key/secret/password pattern matched)."
-        elif has_pii:
+        elif found_pii:
             severity = Severity.HIGH
             title = f"Possible PII/Sensitive Data Exposed: /{fuzz_word}"
             desc = f"Fetched content of '{url}' matches PII-shaped data (SSN/card-number/email pattern)."
@@ -248,7 +216,7 @@ class FfufAdapter(BaseAdapter):
             ),
             raw_data=res,
             verified=True,
-            verified_valid=has_credential or has_pii,
+            verified_valid=found_credential or found_pii,
         )
 
     def _fetch_and_hash(self, url: str) -> Tuple[str, str, int, bool]:

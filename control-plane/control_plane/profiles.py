@@ -48,6 +48,8 @@ PROFILES: Dict[str, MissionProfile] = {
         safe_mode_default=True,
         capabilities=[
             "Recursive link & form extraction via Katana",
+            "JS bundle secret & hidden-endpoint mining via JSluice (reaches SPA attack surface HTML crawling misses)",
+            "Visual recon screenshot capture via GoWitness",
             "OpenAPI / Swagger schema fuzzing via Schemathesis",
             "Dynamic injection sweeps: Reflected XSS, Open Redirect, Path Traversal",
         ],

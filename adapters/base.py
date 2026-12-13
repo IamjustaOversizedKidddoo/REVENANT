@@ -95,6 +95,7 @@ DOCKER_IMAGE_MAP: Dict[str, str] = {
     "gitleaks": "zricethezav/gitleaks:latest",
     "semgrep": "semgrep/semgrep:latest",
     "trivy": "aquasec/trivy:latest",
+    "gowitness": "leonjza/gowitness:latest",
 }
 
 _VALID_RUNNERS = ("local", "wsl", "docker")
