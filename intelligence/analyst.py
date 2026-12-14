@@ -114,15 +114,27 @@ _GENERIC_KB = {
 
 
 def _kb_for(view: Dict[str, Any]) -> Dict[str, str]:
-    """Pick the best knowledge-base entry for a normalized finding."""
-    haystack = " ".join(
-        str(view.get(k) or "") for k in ("title", "description", "owasp_category")
-    ).lower()
+    """Pick the best knowledge-base entry for a normalized finding.
+
+    CWE is the authoritative signal and is checked first and exclusively when
+    present — it is assigned by the adapter that actually confirmed the
+    vulnerability, not inferred from text. Keyword matching is only a
+    fallback for findings with no CWE, and scans the title alone: scanning
+    `description` (or any field that can embed the raw target URL) is unsafe,
+    since a URL's own query value can contain an unrelated substring — e.g.
+    DVWA names a module 'sqli', so a reflected-XSS finding whose endpoint is
+    `view_source.php?id=sqli` would otherwise get matched to the SQL
+    injection entry by the word "sqli" appearing in the URL, not in the
+    finding's actual mechanism.
+    """
     cwe = (view.get("cwe") or "").upper()
+    if cwe:
+        for entry in _VULN_KB:
+            if cwe == entry["cwe"]:
+                return entry
+    title = str(view.get("title") or "").lower()
     for entry in _VULN_KB:
-        if cwe and cwe == entry["cwe"]:
-            return entry
-        if any(m in haystack for m in entry["match"]):
+        if any(m in title for m in entry["match"]):
             return entry
     return _GENERIC_KB
 

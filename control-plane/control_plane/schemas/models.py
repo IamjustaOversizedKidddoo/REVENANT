@@ -113,6 +113,8 @@ class Finding(BaseModel):
     cve: Optional[str] = None
     cwe: Optional[str] = None
     cvss_score: Optional[float] = None
+    cvss_vector: Optional[str] = None
+    instance_count: int = 1
     mitre_attack_ids: List[str] = Field(default_factory=list)
     owasp_category: Optional[str] = None
     endpoint: Optional[str] = None

@@ -317,7 +317,7 @@ class BaseAdapter(ABC):
             )
 
             # Auto-recover if WSL host service encountered E_UNEXPECTED
-            if self.use_wsl and "E_UNEXPECTED" in (process.stdout + process.stderr):
+            if self.is_wsl_mode and "E_UNEXPECTED" in (process.stdout + process.stderr):
                 logger.warning("WSL returned E_UNEXPECTED; recycling WSL service and retrying once...")
                 subprocess.run([wsl_bin, "--shutdown"], capture_output=True, timeout=10)
                 time.sleep(2)
@@ -336,8 +336,18 @@ class BaseAdapter(ABC):
 
             duration = time.time() - start_time
 
+            # Rule 8 (scope honesty): the WSL2 bridge above rewrote the loopback
+            # target into the WSL gateway IP so the Linux tool could reach the
+            # Windows host; translate it back here before parse_output ever
+            # sees it, so a discovered link doesn't carry a routable LAN/gateway
+            # address that then fails the scope guard as if it were a different
+            # host. Keyed on is_wsl_mode (actual execution path), not use_wsl
+            # (a constructor flag that can be False even while REVENANT_RUNNER=wsl
+            # selected the WSL bridge via resolve_runner()) — the previous
+            # use_wsl-gated check silently skipped this translation whenever the
+            # adapter was built without that flag, which is the normal case.
             stdout_clean = process.stdout
-            if self.use_wsl and wsl_gw != "127.0.0.1":
+            if self.is_wsl_mode and wsl_gw != "127.0.0.1":
                 parsed_target = urllib.parse.urlparse(target) if target.startswith("http") else None
                 original_host = parsed_target.hostname if parsed_target else "127.0.0.1"
                 stdout_clean = stdout_clean.replace(wsl_gw, original_host)

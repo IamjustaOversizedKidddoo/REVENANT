@@ -363,6 +363,12 @@ class ComplianceMapper:
         lines = [
             "### Enterprise Regulatory & Compliance Posture",
             "",
+            "*Methodology: \"Posture Score\" = (controls with zero mapped findings) / "
+            "(total controls in the framework). A control showing as passing means "
+            "this scan found no violation to map to it — it is NOT independent "
+            "verification that the control is implemented, since a control this "
+            "scan's agents never exercise can show 100% by having nothing to fail.*",
+            "",
             "| Framework | Total Controls | Passing | Violations | Posture Score |",
             "|:---|:---:|:---:|:---:|:---:|",
         ]

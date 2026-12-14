@@ -10,7 +10,7 @@ import json
 import pytest
 
 from control_plane.schemas.models import Finding, Severity
-from intelligence.analyst import AnalystNarrator
+from intelligence.analyst import AnalystNarrator, _VULN_KB, _kb_for
 
 
 class _OfflineLLM:
@@ -96,6 +96,60 @@ def test_mif_uses_cwe_specific_knowledge():
     sqli = next(m for m in brief["mif"] if "SQL Injection" in m["title"])
     assert "parameterized" in sqli["fix"].lower()
     assert "database" in sqli["impact"].lower()
+
+
+def test_kb_lookup_ignores_url_substrings_in_description():
+    """Regression test: a reflected-XSS finding whose endpoint URL happens to
+    contain the literal text 'sqli' (e.g. DVWA's own module naming,
+    view_source.php?id=sqli) must still get the XSS knowledge-base entry, not
+    SQLi — CWE is authoritative, keyword matching must never scan free-text
+    fields that can embed unrelated URL substrings."""
+    finding = Finding(
+        title="Reflected Cross-Site Scripting (XSS) in Parameter 'security'",
+        description=(
+            "Active DAST injection identified unescaped reflection of script "
+            "payload in parameter 'security' on endpoint "
+            "'https://example.test/view_source.php?id=sqli_blind&security=low'."
+        ),
+        severity=Severity.HIGH,
+        target="https://example.test/view_source.php?id=sqli_blind&security=low",
+        tool="dast-fuzzer",
+        cwe="CWE-79",
+        endpoint="https://example.test/view_source.php?id=sqli_blind&security=low",
+    )
+    analyst = AnalystNarrator([finding], llm_client=_OfflineLLM())
+    brief = analyst.build()
+    mif = brief["mif"][0]
+    assert "script" in mif["mechanism"].lower()
+    assert "sql" not in mif["mechanism"].lower()
+
+
+def test_kb_cross_check_title_type_always_matches_narrative_type():
+    """Gating cross-check: for every vulnerability type in the knowledge
+    base, a finding's narrative mechanism must come from ITS OWN CWE's entry,
+    even when the description is adversarially stuffed with every other
+    entry's keywords (simulating an endpoint URL that happens to contain an
+    unrelated module name, like DVWA's 'sqli' module). If title-type and
+    narrative-type ever diverge, this fails the build."""
+    all_match_words = [m for entry in _VULN_KB for m in entry["match"]]
+    poisoned_description = (
+        "Finding confirmed on endpoint 'https://example.test/path?mod="
+        + "_".join(all_match_words).replace(" ", "")
+        + "'."
+    )
+    for entry in _VULN_KB:
+        view = {
+            "title": f"Finding of type {entry['cwe']}",
+            "description": poisoned_description,
+            "owasp_category": "",
+            "cwe": entry["cwe"],
+        }
+        picked = _kb_for(view)
+        assert picked is entry, (
+            f"CWE {entry['cwe']} should always resolve to its own KB entry, "
+            f"even with every other entry's keywords present in free text; "
+            f"got mechanism: {picked['mechanism']!r}"
+        )
 
 
 def test_compound_chain_when_multiple_high_severity():

@@ -101,6 +101,45 @@ class TestKatanaAdapter:
 
         assert "SCOPE VIOLATION" in str(exc_info.value)
 
+    def test_loopback_link_normalizer_rewrites_self_referential_lan_ip(self, monkeypatch):
+        """Report-contract Rule 8 (scope honesty): a loopback target's own
+        pages/tooling can report links against the machine's routable LAN IP
+        instead of the loopback host it was actually reached on (observed
+        live: katana run through the WSL2 bridge reports crawl records
+        against the Windows host's LAN-facing IP, not 127.0.0.1). That LAN IP
+        is still the same box — it must be normalized back to the authorized
+        loopback host before scope-checking, not trip the scope guard as if
+        it were a different target."""
+        from adapters.web.katana_adapter import _loopback_link_normalizer
+
+        monkeypatch.setattr(
+            "adapters.web.katana_adapter._local_machine_ips",
+            lambda: {"127.0.0.1", "::1", "192.168.29.1"},
+        )
+        normalize = _loopback_link_normalizer("http://127.0.0.1:3000")
+
+        assert normalize("http://192.168.29.1:3000/search") == "http://127.0.0.1:3000/search"
+        assert normalize("http://127.0.0.1:3000/login") == "http://127.0.0.1:3000/login"
+        # A non-loopback target must never have its links rewritten — doing
+        # so for a real remote engagement would silently widen scope.
+        normalize_remote = _loopback_link_normalizer("https://pentest-ground.com:4280")
+        assert normalize_remote("http://192.168.29.1:3000/x") == "http://192.168.29.1:3000/x"
+
+    def test_wsl_gateway_translation_keys_on_actual_runner_not_constructor_flag(self):
+        """The WSL-gateway-IP-back-to-loopback-host translation in BaseAdapter.run
+        must fire whenever the WSL bridge actually executed the tool
+        (self.is_wsl_mode / self.runner == "wsl", selected via the
+        REVENANT_RUNNER env var), not only when the adapter's own use_wsl
+        constructor flag happens to be True. The two can diverge — e.g.
+        KatanaAdapter() with no explicit use_wsl still runs under WSL when
+        REVENANT_RUNNER=wsl — and a flag-only check silently skipped the
+        translation in exactly that (normal) case, which is how a crawl
+        record ended up reporting the host's LAN IP instead of 127.0.0.1."""
+        adapter = KatanaAdapter()
+        adapter.runner = "wsl"
+        assert adapter.use_wsl is False
+        assert adapter.is_wsl_mode is True
+
 
 class TestDastAdapter:
     """Verifies DAST active vulnerability injection fuzzer."""
@@ -115,7 +154,12 @@ class TestDastAdapter:
 
         xss_finding = next((f for f in res.findings if f.cwe == "CWE-79"), None)
         assert xss_finding is not None
-        assert xss_finding.severity == Severity.HIGH
+        # Severity defaults to MEDIUM (canonical reflected-XSS CVSS 6.1) and is
+        # only promoted to HIGH when this response demonstrably exposes a
+        # session cookie without HttpOnly; the bundled lab sets no cookie, so
+        # MEDIUM is the honest, evidence-backed result here.
+        assert xss_finding.severity == Severity.MEDIUM
+        assert xss_finding.cvss_vector == "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
         assert "query" in xss_finding.title
         assert xss_finding.verified is True
         assert xss_finding.request_proof is not None
@@ -148,6 +192,38 @@ class TestDastAdapter:
         assert traversal_finding is not None
         assert traversal_finding.severity == Severity.CRITICAL
         assert traversal_finding.verified is True
+
+    def test_xss_tries_post_when_get_does_not_reflect(self, monkeypatch):
+        """Report-contract Rule 3 (test every context): the live reference
+        case is DVWA's vulnerabilities/csp/ page, whose 'include' field
+        belongs to a POST-only form — a GET probe never reflects it, and a
+        GET-only tester would wrongly call the sink clean. _test_xss must
+        fall back to POST on the same parameter before giving up."""
+        import adapters.web.dast_adapter as dast_mod
+
+        class _FakeResp:
+            def __init__(self, text, status_code=200, headers=None):
+                self.text = text
+                self.status_code = status_code
+                self.headers = headers or {"Content-Type": "text/html"}
+                self.raw = type("R", (), {"headers": type("H", (), {"getlist": lambda self, k: []})()})()
+
+        def fake_get(url, timeout=4):
+            return _FakeResp("<html>no reflection here</html>")
+
+        def fake_post(url, data=None, timeout=4):
+            canary = data.get("include", "")
+            return _FakeResp(f"<script src='{canary}'></script>")
+
+        monkeypatch.setattr(dast_mod.requests, "get", fake_get)
+        monkeypatch.setattr(dast_mod.requests, "post", fake_post)
+
+        adapter = DastAdapter()
+        findings = adapter._test_xss("http://lab.test/csp/", "include", method="GET")
+
+        assert len(findings) == 1
+        assert "POST" in findings[0].evidence or "via POST" in findings[0].evidence
+        assert findings[0].cwe == "CWE-79"
 
     def test_dast_scope_refusal(self):
         adapter = DastAdapter()

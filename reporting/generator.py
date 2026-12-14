@@ -7,6 +7,8 @@ and MITRE ATT&CK Navigator format with integrated Attack Graph synthesis.
 from __future__ import annotations
 
 import json
+import re
+import urllib.parse
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -48,9 +50,14 @@ class ReportGenerator:
         self.campaign_id = campaign_id
         self.target = target
         self.assets = assets
-        # Sort findings by severity
+        # Collapse crawler-discovered duplicates of the same sink (e.g. a DAST
+        # fuzzer confirming the same unescaped parameter on every URL variant
+        # a crawler found) into one root-cause finding before counting or
+        # sorting, so the report's finding count reflects distinct
+        # vulnerabilities, not how many query-string values a crawler tried.
+        deduped = self._deduplicate_by_root_cause(findings)
         self.findings = sorted(
-            findings,
+            deduped,
             key=lambda f: SEVERITY_ORDER.get(f.severity, 99),
         )
         self.metadata = metadata or {}
@@ -64,6 +71,48 @@ class ReportGenerator:
         self.dradis_exporter = DradisExporter()
         self.attack_graph: AttackGraph = self.graph_engine.build_graph(self.assets, self.findings, self.target)
         self.mitre_summary = self.mitre_mapper.generate_matrix_summary(self.findings)
+
+    @staticmethod
+    def _root_cause_key(f: Finding) -> tuple:
+        """Group findings that are the same vulnerable code path exercised on
+        different URLs — same tool, same CWE, same injected parameter, same
+        endpoint path (ignoring query string) — so e.g. 15 crawler-discovered
+        variants of one unescaped-output bug collapse to one finding."""
+        path = urllib.parse.urlparse(f.target or "").path
+        param_match = re.search(r"Parameter '([^']+)'", f.title)
+        param = param_match.group(1) if param_match else f.title
+        return (f.tool, f.cwe, param, path)
+
+    def _deduplicate_by_root_cause(self, findings: List[Finding]) -> List[Finding]:
+        groups: Dict[tuple, List[Finding]] = {}
+        order: List[tuple] = []
+        for f in findings:
+            key = self._root_cause_key(f)
+            if key not in groups:
+                groups[key] = []
+                order.append(key)
+            groups[key].append(f)
+
+        deduped: List[Finding] = []
+        for key in order:
+            members = groups[key]
+            if len(members) == 1:
+                deduped.append(members[0])
+                continue
+            primary = members[0].model_copy(deep=True)
+            instance_urls = [m.target for m in members]
+            primary.instance_count = len(members)
+            shown = instance_urls[:15]
+            more = len(instance_urls) - len(shown)
+            primary.evidence = (
+                (primary.evidence or "")
+                + f"\n\nThis is one root-cause finding, confirmed identically on "
+                f"{len(members)} endpoints (not {len(members)} separate "
+                f"vulnerabilities):\n" + "\n".join(f"- {u}" for u in shown)
+                + (f"\n...and {more} more" if more > 0 else "")
+            )
+            deduped.append(primary)
+        return deduped
 
     def get_summary_counts(self) -> Dict[str, int]:
         counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "INFO": 0}
@@ -209,12 +258,14 @@ class ReportGenerator:
                 cve_str = f" [{f.cve}]" if f.cve else ""
                 cwe_str = f" ({f.cwe})" if f.cwe else ""
                 cvss_str = f" | CVSS: {f.cvss_score}" if f.cvss_score else ""
+                vector_str = f" (`{f.cvss_vector}`)" if f.cvss_vector else ""
                 mitre_str = f" | MITRE: {', '.join(f.mitre_attack_ids)}" if f.mitre_attack_ids else ""
+                instance_str = f" — **{f.instance_count} instances confirmed**" if f.instance_count > 1 else ""
 
                 lines.extend([
-                    f"### {idx}. [{f.severity.value}] {f.title}{cve_str}{cwe_str}",
-                    f"- **Target / Endpoint:** `{f.endpoint or f.target}`",
-                    f"- **Tool:** `{f.tool}`{cvss_str}{mitre_str}",
+                    f"### {idx}. [{f.severity.value}] {f.title}{cve_str}{cwe_str}{instance_str}",
+                    f"- **Target / Endpoint:** `{f.endpoint or f.target}`" + (" *(first of several — full list in Evidence)*" if f.instance_count > 1 else ""),
+                    f"- **Tool:** `{f.tool}`{cvss_str}{vector_str}{mitre_str}",
                     f"- **Description:** {f.description}",
                 ])
                 if f.remediation:

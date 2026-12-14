@@ -77,9 +77,15 @@ CWE_TO_ATTACK: Dict[str, List[str]] = {
     "CWE-295": ["T1649"],           # AD CS Certificate flaws (ESC1)
     "CWE-284": ["T1078"],           # Broken access control / Wildcard IAM
     "CWE-89":  ["T1190"],           # SQL Injection
-    "CWE-79":  ["T1189"],           # Cross-site scripting
+    # CWE-79 (reflected XSS) and CWE-601 (open redirect) are deliberately
+    # NOT mapped to an Enterprise ATT&CK technique: T1189 "Drive-by
+    # Compromise" describes a visitor being compromised via a malicious or
+    # compromised site during normal browsing, not a crafted link a victim
+    # must be lured into clicking — forcing that mapping overstates what
+    # these findings demonstrate. ATT&CK Enterprise has no clean technique
+    # for simple web-app injection findings like these; CWE + OWASP (already
+    # reported per-finding) are the correct taxonomy here.
     "CWE-22":  ["T1083"],           # Path Traversal
-    "CWE-601": ["T1189"],           # Open redirect
     "CWE-732": ["T1530"],           # Public S3 bucket
     "CWE-250": ["T1611"],           # Root container execution / Privileged K8s
     "CWE-1188": ["T1595.002"],      # Mutable container tag
