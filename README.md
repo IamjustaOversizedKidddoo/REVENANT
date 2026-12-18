@@ -10,6 +10,8 @@ REVENANT is an autonomous offensive security platform and appliance designed to 
 
 > ⚠️ **Mandatory Authorization & Scope Gate:** REVENANT strictly refuses any target outside an authorized scope manifest. All scanning is validated by the Layer 1 Scope Manifest Engine before execution.
 
+> 🦅 **Part of the arsenal.** [RAVEN](https://github.com/IamjustaOversizedKidddoo/RAVEN) is REVENANT's passive-OSINT front-end: it maps a target's external attack surface with **zero packets to the target** and hands REVENANT a ready scope manifest (`raven hunt`). RAVEN is the eyes; REVENANT is the hands.
+
 ---
 
 ## ⚡ Quickstart
